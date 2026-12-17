@@ -1,143 +1,57 @@
-# A52s Root
+# Galaxy A52s DVK5 Root
 
-Runtime-only root for the **Samsung Galaxy A52s 5G (SM-A528B)** on Android 13, built around
-**CVE-2023-33107** — an integer-overflow bug in Qualcomm's Adreno/KGSL GPU driver that yields
-kernel read/write, disables SELinux, and starts a root shell (servant) through Android `init`.
+An experimental, **runtime-only** root app for one firmware build of the Samsung Galaxy A52s 5G: **SM-A528B, Android 13, A528BXXU1DVK5**. It uses CVE-2023-33107 in Qualcomm's Adreno KGSL driver. This is a device-specific research project, not a general Android rooting tool.
 
-## What it gives you
+## Supported target
 
-The app has four buttons:
-
-- **Get root** — wins the KGSL race, turns the stale GPU mapping into kernel read/write,
-  sets SELinux to `Permissive`, rewrites `init`'s `snapuserd_proxy` service arguments, and
-  starts a root command servant (`uid=0`, `u:r:shell:s0`).
-- **Disable DEFEX** — loads `defex_unlock.ko` for the current boot so root processes may
-  execute binaries stored on writable paths (e.g. `/data`, app native helpers).
-- **Install su** — bind-mounts a copy of `/system_ext/bin` with a thin `su` script added
-  over the original, putting `su` in `PATH`. This is not Magisk; it reports a Magisk-shaped
-  version string for app compatibility and has **no approval prompt**.
-- **Run everything** — root → DEFEX → su.
-
-Everything is **runtime-only**: a reboot clears root, SELinux goes back to enforcing, the
-kernel module is unloaded, and the bind mount is gone. No bootloader unlock, no flashing,
-no Magisk/KernelSU/APatch.
-
-## Compatibility — read before flashing anything
-
-This is **not a generic root tool**. It is hardcoded to one device and one firmware build:
-task_struct offsets, kernel symbol addresses, `init` argument strings, and the module
-`vermagic` are all specific to this kernel.
-
-| Item | Required target |
+| | Target |
 |---|---|
-| Device | Samsung Galaxy A52s 5G **SM-A528B** |
-| SoC / GPU | Snapdragon 778G (SM7325) — **Qualcomm Adreno / KGSL only** |
-| Android | **Android 13** (SDK 33), build `A528BXXU1DVK5` |
+| Device | Samsung Galaxy A52s 5G, **SM-A528B** |
+| SoC / GPU | Snapdragon 778G (SM7325), **Qualcomm Adreno / KGSL** |
+| Android build | Android 13, `A528BXXU1DVK5` |
 | Kernel | `5.4.147-qgki-25280849-abA528BXXU1DVK5` |
 | Fingerprint | `samsung/a52sxqxx/a52sxq:13/TP1A.220624.014/A528BXXU1DVK5:user/release-keys` |
-| Security patch | `2022-11-01` (must predate the December 2023 CVE-2023-33107 fix) |
+| Security patch | `2022-11-01` |
 
-It will not work on other Samsung models, Exynos devices (A52/A52 5G), other GPUs, other
-Android versions, or updated A52s firmware. Running it on a mismatched kernel can panic or
-corrupt the device. The app itself declares `minSdk 26` / `targetSdk 28`, but only the
-Android 13 `DVK5` build above is supported.
+The exploit offsets, `init` arguments, and DEFEX module are tied to this build. **Do not try it on another model, GPU, Android build, or kernel.** In particular, the exploit requires Qualcomm's Adreno KGSL interface (`/dev/kgsl-3d0`); it does not support Exynos or non-Qualcomm GPUs. The vulnerable kernel must also lack the December 2023 CVE-2023-33107 fix. The app declares min SDK 26, but that is not a compatibility claim: only the target above is intended.
 
-## Knox and warranty bit
+## What the app does
 
-It does **not** trip the Knox eFuse: the bootloader stays locked, nothing is flashed or
-written to system/vbmeta partitions, and `ro.boot.warranty_bit` / verified boot state are
-left untouched. A reboot returns the phone to its stock software state.
+The app offers separate steps, or **Run everything**:
 
-While rooted, however, SELinux is globally **Permissive** and `su` is available without
-authentication, so Knox-dependent apps, Secure Folder, Samsung Wallet, banking apps, and
-similar software may detect or refuse to run. Use a dedicated test device.
+1. **Get root:** races the KGSL bug to obtain kernel read/write, sets SELinux to `Permissive`, patches the in-memory arguments for `init`'s `snapuserd_proxy` service, and starts a root command servant (`uid=0`, `u:r:shell:s0`).
+2. **Disable DEFEX:** loads the included, kernel-matched `defex_unlock.ko` for this boot.
+3. **Install su:** bind-mounts a copy of `/system_ext/bin` with a small `su` client added. It is not Magisk and has no per-app approval prompt.
 
-## How the DEFEX module works
+Root, permissive SELinux, the module, and the `su` bind mount are **not persistent**: reboot removes them. The exploit is guarded to one attempt per boot. It can panic the kernel, so save your work and use a device you can afford to recover.
 
-Samsung DEFEX restricts which files privileged processes may execute on this kernel; with
-it enabled, a uid-0 process cannot exec binaries from writable paths and dies with a
-`safeplace violation`.
+## Knox
 
-`defex_unlock.ko` (`native/defex_data.c`) is a tiny **data-only** module matched to the
-exact kernel `vermagic`. It computes the KASLR slide from `&printk` minus its link-time
-address, then writes two existing fields in DEFEX's writable `.bss` rules-load state:
+The app does not unlock the bootloader, flash a partition, or write the Knox warranty fuse. The intended changes are in memory and disappear on reboot; this does not guarantee that Samsung services or other apps will consider a rooted session safe. While active, SELinux is permissive device-wide and an unauthenticated root command service is exposed. Knox-dependent apps, Secure Folder, Wallet, and banking apps may detect root or refuse to run.
 
-```
-load_rules_late.in_progress = 1
-load_flags                  = 0
-```
+## DEFEX module
 
-With `load_flags == 0`, `rules_lookup()` takes the "rules not loaded yet" path and calls
-`load_rules_late()`; because `in_progress` is already 1, that function returns immediately.
-Safeplace and PED lookups then take their permissive path, and integrity/immutable lookups
-report no violation. No kernel text or read-only data is patched. The change is boot-scoped
-and disappears on reboot.
+Samsung DEFEX can prevent a privileged process from executing a binary on a writable path, such as `/data`. The module in `native/defex_data.c` is built for the exact DVK5 kernel. It derives the kernel's KASLR slide from `printk`, then changes DEFEX's writable `.bss` rules-loading state: it sets `load_rules_late.in_progress` and clears `load_flags`. This makes the rule lookup take its permissive “rules not loaded” path; the module does not patch kernel text or read-only data. It is a live-kernel change, not a persistent one, and disappears on reboot. Do not load it on another kernel.
 
 ## Build
 
-### Prerequisites
-
-- An Android-targeting `clang` and `ld.lld` (Termux `clang` works; NDK clang works too).
-- APK build tools: `javac`, `keytool`, `aapt`, `dx` (or `d8`), `zipalign`, `apksigner`.
-- Android platform jar (`ANDROID_JAR`) and framework-res jar (`ANDROID_RES`). On Termux the
-  build script uses its default locations; on a standard SDK set `ANDROID_HOME` or pass the
-  two variables explicitly.
-
-### Commands
+Required tools: Android-targeting `clang` and `ld.lld`; `javac`, `keytool`, `aapt`, `dx` (or `d8`), `zipalign`, and `apksigner`; plus an Android platform jar. Termux's Android toolchain is supported. With a standard SDK, set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`); if discovery does not find the jars, set `ANDROID_JAR` and `ANDROID_RES` explicitly.
 
 ```sh
-./native/build.sh     # rebuild probe, patchinit, propset, defex_unlock.ko
-./app/build.sh        # builds app/build/a52s-root.apk
+./native/build.sh   # optional: rebuild probe, patchinit, propset, DEFEX module
+./app/build.sh      # creates app/build/a52s-root.apk
 ```
 
-`app/build.sh` copies any fresh native outputs into `app/assets/` before packaging.
-If you skip `native/build.sh`, the prebuilt assets already in `app/assets/` are used.
-
-The build script generates a local signing keystore at `app/keystore/` if none exists
-(ignored by git). You can supply an existing one:
+If the native build is skipped, the prebuilt assets in `app/assets/` are packaged. `rootserv` and `suc` are included as binaries; their original C sources were not recovered. The APK build creates a local signing key under `app/keystore/` if needed; it is ignored by git. To use your own existing key:
 
 ```sh
-KEYSTORE=/path/to/key.keystore KS_PASS=... KS_ALIAS=... ./app/build.sh
+KEYSTORE=/path/to/key.keystore KS_PASS='your-password' KS_ALIAS=your-alias ./app/build.sh
 ```
 
-Install with `adb install -r app/build/a52s-root.apk`. The signed APK from the original
-build is in [`release/`](release/) with `SHA256SUMS`; it was signed with a key that is not
-committed, so rebuilding without that key produces an APK with a different signature
-(uninstall the old app first, or sign with your own key).
+The prebuilt v1.0 APK and checksum are in [`release/`](release/). The signing key is not published, so a locally rebuilt APK will have a different signature unless you provide the matching key. Installing over that release then requires uninstalling the old app first.
 
-### Notes on native sources
+## Security notes
 
-- `probe` is built from `native/kgsl_krw_probe.c`, `native/endgame.c`, and `native/src/`.
-- `patchinit` and `propset` are built from their standalone `.c` files.
-- `app/assets/rootserv` and `app/assets/suc` are **prebuilt binaries only**; their original
-  C source was not recovered.
-- The exploit targets Qualcomm's KGSL driver (`/dev/kgsl-3d0`), so it is inherently
-  Adreno/Qualcomm-specific.
+This is a proof-of-concept with serious trade-offs: SELinux is disabled globally for the session, the root servant uses a world-writable command channel under `/data/local/tmp`, and `su` does not ask for consent. Keep it off daily-use devices and sensitive accounts. The APK requests no `INTERNET` permission.
 
-## Usage
-
-Open **A52s Root** and press **Run everything** (or run the three steps in order). The app
-checks for at least ~1.2 GB of available memory before starting the spray and allows one
-exploit attempt per boot. If it fails or asks for a reboot, reboot the phone before trying
-again. The exploit process can panic the kernel if the stale KGSL mapping is torn down
-badly — save your work and expect occasional reboots.
-
-The APK requests no `INTERNET` permission.
-
-## Repository layout
-
-```
-app/       Android app sources, manifest, scripts/assets, and APK build script
-native/    C sources for the exploit, endgame, patchinit, propset, and DEFEX module
-release/   Signed v1.0 APK and its SHA-256 checksum
-```
-
-## Security and legal notes
-
-- Root here means device-wide SELinux permissive mode, a world-writable command channel
-  under `/data/local/tmp`, and an unauthenticated `su` client. Do not treat a rooted boot as
-  a secure environment.
-- The exploit relies on an unpatched kernel (CVE-2023-33107); it is intended for your own
-  device, research, and testing. Check local laws before use.
-- Credits: CVE-2023-33107 analysis by Google Project Zero; original exploit base from
-  `Risuntsy/CVE-2023-33107_xperia`. Licensed under Apache-2.0 (see `LICENSE`).
+The exploit is based on public research into CVE-2023-33107. See [Google Project Zero's analysis](https://googleprojectzero.github.io/0days-in-the-wild/0day-RCAs/2023/CVE-2023-33107.html) and the [original Xperia project](https://github.com/Risuntsy/CVE-2023-33107_xperia). License: Apache-2.0; see [`LICENSE`](LICENSE).
