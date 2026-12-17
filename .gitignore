@@ -1,0 +1,12 @@
+# Build artifacts
+app/build/
+app/keystore/
+native/probe
+native/patchinit
+native/propset
+native/defex_unlock.ko
+native/*.o
+
+# Editor / OS noise
+.DS_Store
+*.swp

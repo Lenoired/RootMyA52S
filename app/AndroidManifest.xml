@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.a52s.root"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <!-- targetSdk 28 keeps the process in u:r:untrusted_app_27:s0, the only
+         app domain still allowed to exec a binary from its own data dir. -->
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
+
+    <!-- Needed to stage the servant at /sdcard/rs.  The slot we rewrite in
+         init's memory ("-socket-handoff") is only 15 bytes, so the servant
+         path has to be 14 characters or fewer; /sdcard/rs is the proven one.
+         targetSdk 28 keeps legacy external storage, so this grants real write
+         access to the shared volume on Android 13. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+
+    <!-- Keeps the chain alive while the screen is off: without a foreground
+         service Samsung's app freezer suspends the process mid-exploit. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application
+        android:label="A52s Root"
+        android:allowBackup="false"
+        android:extractNativeLibs="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="A52s Root">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".WorkService"
+            android:exported="false" />
+    </application>
+</manifest>

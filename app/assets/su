@@ -1,0 +1,200 @@
+#!/system/bin/sh
+# su - root client for the snapuserd servant daemon
+#
+# Supports both invocation styles a caller may use:
+#   su -c "id"        -> argv form
+#   su                -> read one line from stdin (callers keep stdin open,
+#                        so we must NOT wait for EOF)
+#
+# Same architecture as Magisk: this is a thin client; the root daemon
+# (snapuserd servant) performs the actual privileged execution.
+
+D=/data/local/tmp
+L=$D/su_log
+
+# Debug logging is opt-in. It used to fork date+id on every single call (~70ms
+# each) and append to a file that grew without bound -- 187KB by the time this
+# was measured. Touch $D/su_log_on to turn it back on.
+if [ -f "$D/su_log_on" ]; then
+  {
+    echo "--- $(date 2>/dev/null) ---"
+    echo "args: $# [$*]"
+    echo "caller_uid: $(/system/bin/id -u 2>/dev/null)"
+  } >> "$L" 2>/dev/null
+fi
+
+# Version/help queries are answered locally. They need no root, and many
+# apps (ZArchiver, Titanium, etc.) use `su -v` purely as a presence probe --
+# an empty or error answer makes them report "root support not found".
+case "$1" in
+  -v|--version|-V)
+    # Runtime toggle: if this flag file exists, answer nothing. Some apps
+    # (ZArchiver) switch to their own native helper once they believe root
+    # exists, and that helper is DEFEX-blocked -- so for those apps it is
+    # better to report "no root" and let them fall back to normal access.
+    [ -f "$D/su_noversion" ] && exit 1
+    # Report a Magisk-shaped version string: apps that recognise it take their
+    # full root code path instead of a degraded "root present but unusable" one.
+    echo "${SU_VERSION:-25.2:MAGISK}"
+    exit 0
+    ;;
+  -h|--help)
+    echo "usage: su [-c command]   |   su  (command on stdin)"
+    exit 0
+    ;;
+esac
+
+CMD=
+if [ "$1" = "-c" ]; then
+  shift
+  CMD="$*"
+elif [ "$1" = "-s" ] || [ "$1" = "-" ]; then
+  shift
+  CMD="$*"
+elif [ -n "$1" ]; then
+  case "$1" in
+    0|root|shell) shift ;;
+  esac
+  CMD="$*"
+fi
+
+# No args: collect what the caller writes.
+#
+# Callers (root checkers, ZArchiver, etc.) keep the pipe OPEN after writing --
+# they are waiting for a sentinel in our output, not closing stdin. So waiting
+# for EOF deadlocks. A short timeout gathers the whole script and proceeds.
+#
+# One line is not enough either: ZArchiver sends a multi-line script such as
+#   id ; echo -e "
+#   #@#[$?]#@#
+#   "
+# and reads until it sees that #@# marker.
+if [ -z "$CMD" ]; then
+  # 0.3s of *idle* is the right measure: callers write the whole script in one
+  # go and then keep the pipe open, so `cat` returns as soon as the write is
+  # done. A full second (the old value) added a fixed 1s to every operation,
+  # which made ZArchiver's per-listing timeout expire -- root was detected,
+  # then every listing still fell back to a denied non-root read.
+  CMD=$(/system/bin/timeout 0.3 /system/bin/cat)
+fi
+
+echo "cmd: [$CMD]" >> "$L" 2>/dev/null
+
+[ -z "$CMD" ] && exit 1
+
+# Run one command through the servant and print its output.
+#
+# cmd2/done/out2 is a single slot: without the lock two concurrent callers
+# overwrite each other's command and both read whichever output landed last.
+#
+# The lock lives in $D/.rsl because /data/local/tmp itself is 0771 shell:shell:
+# a Termux or app uid cannot create entries directly in it.  $D/.rsl is created
+# 0777 by the servant, so every caller can mkdir its leaf.
+LOCKROOT=$D/.rsl
+HAVE_LOCK=0
+acquire() {
+  local n=0 age
+  # If the lock root is missing or not writable, locking is impossible.  Say so
+  # once and run unlocked: retrying would burn the caller's whole timeout on a
+  # condition that cannot change (an older servant, or a wiped /data).
+  if [ ! -d "$LOCKROOT" ] || [ ! -w "$LOCKROOT" ]; then
+    echo "su: no lock root, running unlocked" >&2
+    return 0
+  fi
+  while ! mkdir "$LOCKROOT/busy" 2>/dev/null; do
+    n=$((n + 1))
+    # 1000 tries is ~10s here, well past any command this servant runs.
+    if [ "$n" -ge 1000 ]; then
+      echo "su: lock timeout, proceeding unlocked" >&2
+      return 0
+    fi
+    # Steal a lock abandoned by a killed caller.
+    if [ $((n % 100)) -eq 0 ]; then
+      age=$(( $(date +%s) - $(date -r "$LOCKROOT/busy" +%s 2>/dev/null || echo 0) ))
+      [ "$age" -gt 30 ] && rm -rf "$LOCKROOT/busy" 2>/dev/null
+    fi
+    /system/bin/sleep 0.01
+  done
+  HAVE_LOCK=1
+  trap 'rm -rf "$LOCKROOT/busy" 2>/dev/null' EXIT INT TERM
+}
+release() {
+  # Only remove the lock if this process created it: a caller that gave up
+  # waiting must not delete the lock somebody else is holding.
+  [ "$HAVE_LOCK" = "1" ] && rm -rf "$LOCKROOT/busy" 2>/dev/null
+  HAVE_LOCK=0
+  trap - EXIT INT TERM
+}
+
+run_via_servant() {
+  if [ -S "$D/su.sock" ] && [ -x "$D/suc" ]; then
+    if [ -d /sys/module/defexoff ] || [ "$(/system/bin/id -u 2>/dev/null)" != "0" ]; then
+      "$D/suc" "$D/su.sock" "$1"
+      local rc=$?
+      [ "$rc" -ne 126 ] && return "$rc"
+    fi
+  fi
+  local b n j
+  acquire
+  # `read` is a builtin, so the poll costs no fork; `cat` in a command
+  # substitution forks twice per iteration (~30ms each on this phone).
+  b=""
+  read -r b < "$D/done" 2>/dev/null
+  [ -z "$b" ] && b=0
+  printf '%s\n' "$1" > "$D/cmd2" 2>/dev/null || { release; return 1; }
+  # Wake the servant now instead of waiting for its poll timeout.  read(2)
+  # only returns on a newline, so the bump is "x\n", not a bare byte.
+  #
+  # This runs in a subshell on purpose: a redirection error on `exec` is fatal
+  # to the calling shell, and an old servant may still have the FIFO at mode
+  # 600, which a non-root caller cannot open.  Failing to bump is harmless --
+  # the poll timeout still picks the command up.
+  if [ -p "$D/.rs_wait" ]; then
+    ( exec 9<>"$D/.rs_wait" && printf 'x\n' >&9 ) 2>/dev/null
+  fi
+  j=0
+  while [ "$j" -lt 600 ]; do
+    n=""
+    read -r n < "$D/done" 2>/dev/null
+    [ "$n" != "$b" ] && break
+    /system/bin/sleep 0.02
+    j=$((j + 1))
+  done
+  /system/bin/cat "$D/out2" 2>/dev/null
+  release
+  return 0
+}
+
+run_via_servant "$CMD"
+SU_RC=$?
+
+# ---- persistent session ----------------------------------------------------
+#
+# Some callers (ZArchiver when copying or moving) do NOT spawn one `su` per
+# command. They open a single root shell, send `id` to verify it, then send the
+# real work (cp/mv/chmod) on the SAME stdin. If we exit after the first
+# command, that second write lands on a dead pipe and the app reports
+# "Can't get root access" -- while listings keep working, because those are
+# one-shot.
+#
+# Detect the session style by the caller's own sentinel: ZArchiver always ends
+# its script with `#@#[$?]#@#`. Root Checker sends a bare `exec id` with no
+# sentinel, so it keeps the fast single-shot path and never waits here.
+#
+# The idle window is generous (5s) because the caller parses our output before
+# writing the next command; the loop ends as soon as stdin closes.
+case "$CMD" in
+  *'#@#'*)
+    t=0
+    while [ "$t" -lt 120 ]; do
+      NEXT=$(/system/bin/timeout 5 /system/bin/cat)
+      [ -z "$NEXT" ] && break
+      echo "cmd: [$NEXT]" >> "$L" 2>/dev/null
+      run_via_servant "$NEXT"
+      SU_RC=$?
+      t=$((t + 5))
+    done
+    ;;
+esac
+
+exit "$SU_RC"
