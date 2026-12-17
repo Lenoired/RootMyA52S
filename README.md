@@ -25,6 +25,12 @@ The app offers separate steps, or **Run everything**:
 
 Root, permissive SELinux, the module, and the `su` bind mount are **not persistent**: reboot removes them. The exploit is guarded to one attempt per boot. It can panic the kernel, so save your work and use a device you can afford to recover.
 
+## Observed reliability
+
+On the specified A528B DVK5 firmware, the reported root-chain success rate is roughly **80–90% per attempt**. The KGSL race and page-reclaim stage are probabilistic, so a compatible phone can still miss; the one-attempt-per-boot guard means reboot before trying again. A failed run is not risk-free and can still destabilize the kernel.
+
+DEFEX disable has been reported to succeed on **all observed attempts (about 100%)** on this exact kernel, once root is available. Unlike the root step, it does not depend on winning the KGSL race; it relies on loading a module matched to this kernel and changing its DEFEX rules-load state. These are project testing estimates, not results from a published, controlled benchmark. They do not imply support or the same reliability on other builds.
+
 ## Knox
 
 The app does not unlock the bootloader, flash a partition, or write the Knox warranty fuse. The intended changes are in memory and disappear on reboot; this does not guarantee that Samsung services or other apps will consider a rooted session safe. While active, SELinux is permissive device-wide and an unauthenticated root command service is exposed. Knox-dependent apps, Secure Folder, Wallet, and banking apps may detect root or refuse to run.
