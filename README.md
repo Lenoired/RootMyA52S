@@ -23,6 +23,8 @@ The app offers separate steps, or **Run everything**:
 2. **Disable DEFEX:** loads the included, kernel-matched `defex_unlock.ko` for this boot.
 3. **Install su:** bind-mounts a copy of `/system_ext/bin` with a small `su` client added. It is not Magisk and has no per-app approval prompt.
 
+No bootloader unlock, computer, ADB/USB debugging, or enabled Developer options are required. The exploit runs locally from the app. Install the APK, open it, then tap **Get root** or **Run everything**; installation by itself does not start the root process. Depending on how the APK is installed, Android may still require permission to install apps from that source.
+
 Root, permissive SELinux, the module, and the `su` bind mount are **not persistent**: reboot removes them. The exploit is guarded to one attempt per boot. It can panic the kernel, so save your work and use a device you can afford to recover.
 
 ## Observed reliability
@@ -55,6 +57,10 @@ KEYSTORE=/path/to/key.keystore KS_PASS='your-password' KS_ALIAS=your-alias ./app
 ```
 
 The prebuilt v1.0 APK and checksum are in [`release/`](release/). The signing key is not published, so a locally rebuilt APK will have a different signature unless you provide the matching key. Installing over that release then requires uninstalling the old app first.
+
+## Technical write-up
+
+The [full technical write-up](WRITEUP.md) covers the app architecture, CVE-2023-33107, observed device state, compatibility limits, and security findings.
 
 ## Security notes
 
