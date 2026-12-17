@@ -1,4 +1,4 @@
-# Galaxy A52s DVK5 Root
+# RootMyA52S
 
 An experimental, **runtime-only** root app for one firmware build of the Samsung Galaxy A52s 5G: **SM-A528B, Android 13, A528BXXU1DVK5**. It uses CVE-2023-33107 in Qualcomm's Adreno KGSL driver. This is a device-specific research project, not a general Android rooting tool.
 
